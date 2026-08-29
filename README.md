@@ -82,7 +82,7 @@ Each is independent, so a sender can be walked through one failure at a time:
 
 | Option | What the device does |
 | --- | --- |
-| `--auth-error` | fails device authentication |
+| `--auth-error` | answers the challenge with an `AuthError` |
 | `--launch-error` | refuses to launch the receiver app |
 | `--load-failed` | answers `LOAD` with `LOAD_FAILED` |
 | `--load-cancelled` | answers `LOAD` with `LOAD_CANCELLED` |
@@ -100,6 +100,37 @@ Each is independent, so a sender can be walked through one failure at a time:
 `mediaSessionId`, emulating another sender taking the device over — a sender
 must refuse the usurper's status messages, and must not quietly resume playing
 locally.
+
+### Damaged authentication responses
+
+By default the auth response is as realistic as it can be without Google's key:
+a plausible signature, the DER of the mock's own certificate, the signature and
+hash algorithm fields, and the sender's nonce echoed back if one was sent.
+
+These switches damage it one way at a time, so a sender that verifies can have
+its **rejection** paths tested — the half that cannot be exercised against real
+hardware, since a real device always authenticates correctly:
+
+| Option | The response is |
+| --- | --- |
+| `--auth-no-response` | never sent at all |
+| `--auth-no-signature` | missing its signature |
+| `--auth-bad-signature` | signed with the wrong bytes |
+| `--auth-no-cert` | missing its certificate |
+| `--auth-garbage-cert` | carrying bytes that are not a certificate |
+| `--auth-no-nonce` | not echoing the sender's nonce |
+| `--auth-wrong-nonce` | echoing a different nonce |
+| `--auth-truncated` | cut off mid-protobuf |
+| `--auth-string-payload` | sent as `STRING` rather than `BINARY` |
+
+Pair any of them with `--expect-auth-rejected`, which fails unless the sender
+stops rather than carrying on to `CONNECT`.
+
+This doubles as a way to *describe* a sender: running the set tells you exactly
+which checks it performs. A sender that only parses will refuse
+`--auth-truncated` but sail past `--auth-bad-signature` and `--auth-no-cert` —
+structural validation without cryptographic validation, which is the normal and
+largely unavoidable posture for a third-party sender.
 
 ## Things it is good at catching
 

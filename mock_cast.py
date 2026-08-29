@@ -18,6 +18,8 @@ mock even if it sees the announcement, and answers only go out in reply to a
 query.
 """
 import argparse
+import base64
+import io
 import json
 import os
 import socket
@@ -156,6 +158,21 @@ def ensure_certificate():
         print('Install openssl, or put cert.pem and key.pem beside this script.')
         raise SystemExit(2)
     return cert, key
+
+
+def der_certificate():
+    """The DER bytes of our self-signed certificate, so the auth response
+    carries something a verifier can actually parse. It is not chained to
+    Google's CA, which is why Google's own senders reject it."""
+    try:
+        cert, _ = ensure_certificate()
+        text = io.open(cert, encoding='ascii').read()
+        body = text.split('-----BEGIN CERTIFICATE-----')[1]
+        body = body.split('-----END CERTIFICATE-----')[0]
+        return base64.b64decode(''.join(body.split()))
+    except Exception:
+        return b'mock-device-certificate'
+
 
 # -------------------------------------------------------------------- mDNS --
 
@@ -359,6 +376,7 @@ class MockCast(object):
         self.load_time = None
         self.silent = False
         self.connected_receiver = False
+        self.auth_answered = False
         self.connected_transport = False
         self.pending_load_rid = None
         self.last_load_rid = 0
@@ -562,22 +580,100 @@ class MockCast(object):
             self.on_media(msg, mtype, payload, rid)
 
     def on_deviceauth(self, msg):
-        # DeviceAuthMessage: 1 challenge, 2 response, 3 error. A real device
-        # answers a signed response; the sender only has to accept a
-        # well-formed one, so a stub response with a signature and a
-        # certificate is enough.
+        """DeviceAuthMessage: 1 challenge, 2 response, 3 error.
+
+        AuthResponse: 1 signature, 2 client_auth_certificate,
+        3 intermediate_certificate, 4 signature_algorithm, 5 sender_nonce,
+        6 hash_algorithm. A real device signs the challenge with a key whose
+        certificate chains to Google's CA; we cannot, so the signature here is
+        plausible rather than valid. The switches below deliberately damage the
+        response, so a sender that DOES verify can have its rejection paths
+        tested - the part that cannot be exercised against real hardware.
+        """
         self.check('device auth challenge comes first', not self.connected_receiver,
                    '%d bytes' % len(msg['payload_binary']))
         self.check('device auth challenge is BINARY', msg['payload_type'] == 1, '')
-        if self.opts.auth_error:
-            body = pb_bytes_field(3, pb_varint_field(1, 1))  # error
+        self.auth_answered = True
+
+        nonce = self.challenge_nonce(msg['payload_binary'])
+        if nonce:
+            self.check('the challenge carries a sender nonce', True,
+                       '%d bytes' % len(nonce))
+
+        o = self.opts
+        if o.auth_no_response:
+            self.log('-> deviceauth: no answer at all (adversarial)')
+            return
+        if o.auth_error:
+            body = pb_bytes_field(3, pb_varint_field(1, 1))   # AuthError.error_type
             self.log('-> deviceauth ERROR (adversarial)')
-        else:
-            response = pb_bytes_field(1, b'\x01\x02\x03\x04')   # signature
-            response += pb_bytes_field(2, b'mock-client-cert')  # certificate
-            response += pb_varint_field(3, 1)                   # hash algorithm
-            body = pb_bytes_field(2, response)
-        self.send(msg['source_id'] or 'sender-0', NS_DEVICEAUTH, body, binary=True)
+            self.send(msg['source_id'] or 'sender-0', NS_DEVICEAUTH, body, binary=True)
+            return
+
+        response = b''
+        if not o.auth_no_signature:
+            sig = b'\x00' * 256 if o.auth_bad_signature else b'\x30\x82' + b'\xa5' * 254
+            response += pb_bytes_field(1, sig)
+        if not o.auth_no_cert:
+            cert = b'not-a-certificate' if o.auth_garbage_cert else der_certificate()
+            response += pb_bytes_field(2, cert)
+        response += pb_varint_field(4, 1)   # signature_algorithm RSASSA_PKCS1v15
+        if not o.auth_no_nonce:
+            echoed = nonce
+            if o.auth_wrong_nonce and nonce:
+                echoed = bytes((nonce[0] ^ 0xFF,)) + nonce[1:]
+            if echoed:
+                response += pb_bytes_field(5, echoed)
+        response += pb_varint_field(6, 1)   # hash_algorithm SHA256
+
+        body = pb_bytes_field(2, response)
+        if o.auth_truncated:
+            body = body[:len(body) // 2]
+        damaged = [n for n, on in (
+            ('no signature', o.auth_no_signature),
+            ('bad signature', o.auth_bad_signature),
+            ('no certificate', o.auth_no_cert),
+            ('garbage certificate', o.auth_garbage_cert),
+            ('no nonce echo', o.auth_no_nonce),
+            ('wrong nonce echo', o.auth_wrong_nonce),
+            ('truncated', o.auth_truncated),
+            ('STRING payload', o.auth_string_payload)) if on]
+        if damaged:
+            self.log('-> deviceauth response, damaged: %s' % ', '.join(damaged))
+        self.send(msg['source_id'] or 'sender-0', NS_DEVICEAUTH, body,
+                  binary=not o.auth_string_payload)
+
+    @staticmethod
+    def challenge_nonce(payload):
+        """AuthChallenge.sender_nonce: field 2 inside field 1 of the outer
+        DeviceAuthMessage. Absent on senders that do not send one."""
+        try:
+            pos = 0
+            while pos < len(payload):
+                tag, pos = pb_read_varint(payload, pos)
+                field, wire = tag >> 3, tag & 7
+                if wire == 2:
+                    n, pos = pb_read_varint(payload, pos)
+                    data, pos = payload[pos:pos + n], pos + n
+                    if field != 1:
+                        continue
+                    inner = 0
+                    while inner < len(data):
+                        t2, inner = pb_read_varint(data, inner)
+                        if (t2 & 7) == 2:
+                            n2, inner = pb_read_varint(data, inner)
+                            v, inner = data[inner:inner + n2], inner + n2
+                            if (t2 >> 3) == 2:
+                                return v
+                        else:
+                            _, inner = pb_read_varint(data, inner)
+                elif wire == 0:
+                    _, pos = pb_read_varint(payload, pos)
+                else:
+                    break
+        except Exception:
+            pass
+        return b''
 
     def on_connection(self, msg, mtype):
         if mtype == 'CONNECT':
@@ -890,6 +986,12 @@ class MockCast(object):
     # ------------------------------------------------------------ verdict --
 
     def verdict(self):
+        if self.opts.expect_auth_rejected:
+            # a sender that verifies must not carry on past a damaged response
+            self.check('the sender refused a damaged auth response',
+                       self.auth_answered and not self.connected_receiver,
+                       'CONNECT seen' if self.connected_receiver
+                       else 'no CONNECT followed')
         if self.opts.expect_idle_at_end:
             # nothing of ours may be left playing once the sender has gone
             self.check('the device is left idle',
@@ -928,7 +1030,21 @@ def main():
     p.add_argument('--media-session-id', type=int, default=1)
     p.add_argument('--range-header', default='bytes=1048576-1049599')
     # adversarial switches, each individually selectable
-    p.add_argument('--auth-error', action='store_true')
+    p.add_argument('--auth-error', action='store_true',
+                   help='answer the challenge with an AuthError')
+    p.add_argument('--auth-no-response', action='store_true',
+                   help='never answer the auth challenge at all')
+    p.add_argument('--auth-no-signature', action='store_true')
+    p.add_argument('--auth-bad-signature', action='store_true')
+    p.add_argument('--auth-no-cert', action='store_true')
+    p.add_argument('--auth-garbage-cert', action='store_true')
+    p.add_argument('--auth-no-nonce', action='store_true')
+    p.add_argument('--auth-wrong-nonce', action='store_true')
+    p.add_argument('--auth-truncated', action='store_true')
+    p.add_argument('--auth-string-payload', action='store_true',
+                   help='send the response as STRING instead of BINARY')
+    p.add_argument('--expect-auth-rejected', action='store_true',
+                   help='fail unless the sender stops after a damaged response')
     p.add_argument('--launch-error', action='store_true')
     p.add_argument('--load-failed', action='store_true')
     p.add_argument('--load-cancelled', action='store_true')
