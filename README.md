@@ -96,6 +96,16 @@ Each is independent, so a sender can be walked through one failure at a time:
 | `--app-close-after N` | closes the app's virtual connection |
 | `--no-http` | never fetches the media URL |
 
+### Modelling partial format support
+
+A real device plays some formats and refuses others rather than everything or
+nothing. `--reject-content` models that: give it a comma-separated list of
+`contentType` substrings and the device answers `LOAD_FAILED` for a matching
+`LOAD` while taking the rest, so a sender's per-device format handling can be
+exercised against a device that is picky in a defined way.
+
+    mock_cast.py --reject-content video/x-matroska,audio/flac
+
 `--idle-reason INTERRUPTED` also starts a second session with a new
 `mediaSessionId`, emulating another sender taking the device over — a sender
 must refuse the usurper's status messages, and must not quietly resume playing

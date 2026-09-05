@@ -797,6 +797,12 @@ class MockCast(object):
         self.check('LOAD carries metadata with a title', bool(metadata.get('title')),
                    str(metadata.get('title', '')))
 
+        rejects = [c.strip() for c in (self.opts.reject_content or '').split(',') if c.strip()]
+        if rejects and any(c in self.content_type for c in rejects):
+            self.log('-> LOAD_FAILED (reject-content matched "%s")' % self.content_type)
+            self.send_json(self.peer_id, NS_MEDIA,
+                           {'type': 'LOAD_FAILED', 'requestId': self.request_id(rid)})
+            return
         if self.opts.load_failed:
             self.send_json(self.peer_id, NS_MEDIA,
                            {'type': 'LOAD_FAILED', 'requestId': self.request_id(rid)})
@@ -1047,6 +1053,9 @@ def main():
                    help='fail unless the sender stops after a damaged response')
     p.add_argument('--launch-error', action='store_true')
     p.add_argument('--load-failed', action='store_true')
+    p.add_argument('--reject-content', default='', dest='reject_content',
+                   help='comma-separated contentType substrings answered with LOAD_FAILED, '
+                        'to model a device that plays some formats but refuses others')
     p.add_argument('--load-cancelled', action='store_true')
     p.add_argument('--invalid-request', action='store_true')
     p.add_argument('--bad-requestid', action='store_true')
