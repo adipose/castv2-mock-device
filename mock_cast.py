@@ -797,7 +797,13 @@ class MockCast(object):
         self.check('LOAD carries metadata with a title', bool(metadata.get('title')),
                    str(metadata.get('title', '')))
 
-        if self.opts.load_failed:
+        # --load-failed-once refuses only the first LOAD of the run, so a
+        # sender that retries differently (a re-encoded stream, say) can be
+        # seen to get its retry played. The count lives on the shared opts
+        # because a retry may come over a new connection.
+        refuse_once = self.opts.load_failed_once and not getattr(self.opts, 'load_refused', False)
+        if self.opts.load_failed or refuse_once:
+            self.opts.load_refused = True
             self.send_json(self.peer_id, NS_MEDIA,
                            {'type': 'LOAD_FAILED', 'requestId': self.request_id(rid)})
             return
@@ -1047,6 +1053,7 @@ def main():
                    help='fail unless the sender stops after a damaged response')
     p.add_argument('--launch-error', action='store_true')
     p.add_argument('--load-failed', action='store_true')
+    p.add_argument('--load-failed-once', action='store_true')
     p.add_argument('--load-cancelled', action='store_true')
     p.add_argument('--invalid-request', action='store_true')
     p.add_argument('--bad-requestid', action='store_true')

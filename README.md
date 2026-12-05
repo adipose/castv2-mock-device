@@ -85,6 +85,7 @@ Each is independent, so a sender can be walked through one failure at a time:
 | `--auth-error` | answers the challenge with an `AuthError` |
 | `--launch-error` | refuses to launch the receiver app |
 | `--load-failed` | answers `LOAD` with `LOAD_FAILED` |
+| `--load-failed-once` | answers only the first `LOAD` with `LOAD_FAILED` and plays the next normally |
 | `--load-cancelled` | answers `LOAD` with `LOAD_CANCELLED` |
 | `--invalid-request` | answers `LOAD` with `INVALID_REQUEST` |
 | `--bad-requestid` | answers with a superseded `requestId` |
